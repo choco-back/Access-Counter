@@ -1,0 +1,46 @@
+name: seed-sync
+on:
+  schedule:
+    - cron: '10 15 * * *'  # 毎日 0:10 JST
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: seed-sync
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch live count and update seed
+        run: |
+          curl -sS --retry 5 --retry-delay 10 --max-time 120 \
+            https://choco-access-counter.onrender.com/api/count/current -o /tmp/live.json
+          python3 - <<'PY'
+          import json, datetime
+          live = json.load(open('/tmp/live.json'))
+          counter = json.load(open('counter.json'))
+          backup = json.load(open('Choco-tube-plus.json'))
+          seed = max(counter.get('count', 0), backup.get('total', 0))
+          if live['count'] <= seed:
+              print(f"live {live['count']} <= seed {seed}, skip")
+              raise SystemExit(0)
+          date = live.get('date') or datetime.datetime.now(
+              datetime.timezone(datetime.timedelta(hours=9))).strftime('%Y-%m-%d')
+          daily = dict(counter.get('daily') or {})
+          daily[date] = max(daily.get(date, 0), live.get('today', 0))
+          history = dict(backup.get('history') or {})
+          history[date] = max(history.get(date, 0), live.get('today', 0))
+          json.dump({'count': live['count'], 'daily': daily},
+                    open('counter.json', 'w'), indent=2)
+          json.dump({'total': live['count'], 'last_updated': date,
+                     'today': history[date], 'history': history},
+                    open('Choco-tube-plus.json', 'w'), indent=2)
+          print(f"seed {seed} -> {live['count']}")
+          PY
+      - name: Commit if changed
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add counter.json Choco-tube-plus.json
+          git diff --cached --quiet || git commit -m "[seed] $(date -u +%F) sync counter"
+          git push
